@@ -1,0 +1,87 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare web app
+        run: |
+          ls -la
+          SRC=$(find . -maxdepth 2 -iname "*.html" -not -path "./node_modules/*" | head -n 1)
+          echo "Using: $SRC"
+          test -n "$SRC"
+          mkdir -p www
+          cp "$SRC" www/index.html
+
+      - name: Setup Capacitor
+        run: |
+          npm init -y
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init Duroos com.yoyo.duroos --web-dir www
+          npx cap add android
+
+      - name: App icon
+        continue-on-error: true
+        run: |
+          pip install pillow --break-system-packages || pip install pillow
+          cat > icon.py <<'PY'
+          import os, glob
+          from PIL import Image, ImageDraw
+          S = 512
+          bg = (15, 31, 26, 255)
+          img = Image.new('RGBA', (S, S), bg)
+          d = ImageDraw.Draw(img)
+          d.ellipse((96, 96, 416, 416), fill=(212, 175, 55, 255))
+          d.ellipse((150, 76, 450, 376), fill=bg)
+          res = 'android/app/src/main/res'
+          for dn, px in {'mdpi':48,'hdpi':72,'xhdpi':96,'xxhdpi':144,'xxxhdpi':192}.items():
+              os.makedirs(f'{res}/mipmap-{dn}', exist_ok=True)
+              ic = img.resize((px, px), Image.LANCZOS)
+              for name in ('ic_launcher.png', 'ic_launcher_foreground.png'):
+                  ic.save(f'{res}/mipmap-{dn}/{name}')
+              m = Image.new('L', (px, px), 0)
+              ImageDraw.Draw(m).ellipse((0, 0, px-1, px-1), fill=255)
+              r = ic.copy(); r.putalpha(m)
+              r.save(f'{res}/mipmap-{dn}/ic_launcher_round.png')
+          for f in glob.glob(f'{res}/mipmap-anydpi-v26/*.xml'):
+              os.remove(f)
+          PY
+          python3 icon.py
+
+      - name: Fix Kotlin version conflict
+        run: |
+          cat >> android/app/build.gradle <<'EOF'
+
+          configurations.all {
+              resolutionStrategy {
+                  force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
+                  force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
+                  force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duroos-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
